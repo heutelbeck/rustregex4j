@@ -20,6 +20,15 @@ final class RegexEngine {
     }
 
     /**
+     * Loads the engine if it is not loaded yet, which the first access to this class does.
+     *
+     * @throws UnsatisfiedLinkError if there is no engine for this platform or it cannot be loaded
+     */
+    static void ensureLoaded() {
+        // The static initializer has loaded the engine.
+    }
+
+    /**
      * Compiles a pattern.
      *
      * @return the pointer to the compiled regex, or a negated error kind code with the message

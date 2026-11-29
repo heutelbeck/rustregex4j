@@ -31,6 +31,11 @@ import lombok.With;
 @With
 public record RegexLimits(int maxPatternBytes, int nestLimit, long sizeLimit, long dfaSizeLimit, int maxTextBytes) {
 
+    // Whoever prepares regexes needs the engine, so a platform without one fails here already.
+    static {
+        RegexEngine.ensureLoaded();
+    }
+
     private static final String ERROR_NOT_POSITIVE = "The limit %s must be positive, but is %d.";
 
     /** The default limits. */
