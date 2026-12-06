@@ -9,6 +9,16 @@ use crate::error::{ErrorKind, RegexError};
 use crate::limits::Limits;
 use crate::positions::{Span, resolve_spans};
 
+/// The stack of the thread that compiles patterns. Parsing and compiling recurse along the
+/// nesting of a pattern, so the depth that compiles must not depend on the stack of the
+/// thread that calls the engine. A pattern nested to [`Limits::MAX_NEST_LIMIT`] needs about
+/// 0.5 MiB, and this leaves a wide margin for platforms with larger frames. The operating
+/// system reserves this size and commits only the pages a compilation touches.
+const COMPILE_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+const ERROR_COMPILE_FAILED: &str = "The engine failed while compiling the pattern.";
+const ERROR_COMPILE_THREAD: &str =
+    "The engine could not start the thread that compiles the pattern.";
 const ERROR_INVALID_START: &str =
     "The start {value} lies outside the text or inside a UTF-16 surrogate pair.";
 const ERROR_MALFORMED_PATTERN: &str = "The pattern contains an unpaired UTF-16 surrogate.";
@@ -78,7 +88,8 @@ impl CompiledRegex {
         limits: &Limits,
         anchoring: Anchoring,
     ) -> Result<CompiledRegex, RegexError> {
-        let (_, regex) = prepare(pattern, limits, anchoring)?;
+        let limits = &limits.bounded();
+        let (_, regex) = on_compile_stack(|| prepare(pattern, limits, anchoring))?;
         let group_names = regex
             .capture_names()
             .map(|name| name.map(str::to_owned))
@@ -377,23 +388,26 @@ impl CompiledRegexSet {
         limits: &Limits,
         anchoring: Anchoring,
     ) -> Result<CompiledRegexSet, RegexError> {
-        let mut prepared = Vec::with_capacity(patterns.len());
-        for pattern in patterns {
-            prepared.push(prepare(pattern, limits, anchoring)?.0);
-        }
-        let size_limit = limits.size_limit.saturating_mul(patterns.len().max(1));
-        let set = RegexSetBuilder::new(&prepared)
-            .nest_limit(limits.nest_limit.saturating_mul(2).saturating_add(2))
-            .size_limit(size_limit)
-            .dfa_size_limit(limits.dfa_size_limit)
-            .build()
-            .map_err(|error| match error {
-                regex::Error::CompiledTooBig(limit) => RegexError::new(
-                    ErrorKind::PatternTooLarge,
-                    with_value(ERROR_SET_TOO_LARGE, limit),
-                ),
-                other => RegexError::new(ErrorKind::Syntax, other.to_string()),
-            })?;
+        let limits = &limits.bounded();
+        let set = on_compile_stack(|| {
+            let mut prepared = Vec::with_capacity(patterns.len());
+            for pattern in patterns {
+                prepared.push(prepare(pattern, limits, anchoring)?.0);
+            }
+            let size_limit = limits.size_limit.saturating_mul(patterns.len().max(1));
+            RegexSetBuilder::new(&prepared)
+                .nest_limit(limits.nest_limit.saturating_mul(2).saturating_add(2))
+                .size_limit(size_limit)
+                .dfa_size_limit(limits.dfa_size_limit)
+                .build()
+                .map_err(|error| match error {
+                    regex::Error::CompiledTooBig(limit) => RegexError::new(
+                        ErrorKind::PatternTooLarge,
+                        with_value(ERROR_SET_TOO_LARGE, limit),
+                    ),
+                    other => RegexError::new(ErrorKind::Syntax, other.to_string()),
+                })
+        })?;
         Ok(CompiledRegexSet {
             set,
             max_text_bytes: limits.max_text_bytes,
@@ -421,6 +435,23 @@ impl CompiledRegexSet {
         check_text_length(text, self.max_text_bytes)?;
         Ok(self.set.matches(text).into_iter().collect())
     }
+}
+
+/// Runs a compilation on a thread with a stack of [`COMPILE_STACK_BYTES`], so that a deeply
+/// nested pattern cannot overflow the stack of the calling thread and end the process.
+fn on_compile_stack<T: Send>(
+    compile: impl FnOnce() -> Result<T, RegexError> + Send,
+) -> Result<T, RegexError> {
+    std::thread::scope(|scope| {
+        let compilation = std::thread::Builder::new()
+            .name("rustregex4j-compile".to_owned())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, compile)
+            .map_err(|_| RegexError::new(ErrorKind::Internal, ERROR_COMPILE_THREAD))?;
+        compilation
+            .join()
+            .unwrap_or_else(|_| Err(RegexError::new(ErrorKind::Internal, ERROR_COMPILE_FAILED)))
+    })
 }
 
 /// Checks a pattern against the limits and compiles it. Returns the text the engine

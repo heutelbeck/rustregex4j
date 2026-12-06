@@ -4,9 +4,7 @@
 // Test programs fail fast: a panic is the failure report of a test.
 #![allow(clippy::panic, clippy::indexing_slicing)]
 
-mod allocation;
 mod compilation;
-mod memory;
 mod replace_and_split;
 mod search;
 mod sets;

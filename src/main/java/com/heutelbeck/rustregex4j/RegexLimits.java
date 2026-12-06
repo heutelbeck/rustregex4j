@@ -36,7 +36,14 @@ public record RegexLimits(int maxPatternBytes, int nestLimit, long sizeLimit, lo
         RegexEngine.ensureLoaded();
     }
 
-    private static final String ERROR_NOT_POSITIVE = "The limit %s must be positive, but is %d.";
+    static final String ERROR_NEST_LIMIT_TOO_LARGE = "The nesting limit %d is above the largest nesting limit %d.";
+    static final String ERROR_NOT_POSITIVE         = "The limit %s must be positive, but is %d.";
+
+    /**
+     * The largest nesting limit. Compiling recurses along the nesting of a pattern, and the
+     * engine compiles on a stack sized for this depth, so no admitted pattern can overflow it.
+     */
+    public static final int MAX_NEST_LIMIT = 1000;
 
     /** The default limits. */
     public static final RegexLimits DEFAULT = new RegexLimits(4096, 64, 1024 * 1024, 2 * 1024 * 1024, 64 * 1024);
@@ -44,7 +51,8 @@ public record RegexLimits(int maxPatternBytes, int nestLimit, long sizeLimit, lo
     /**
      * Creates limits.
      *
-     * @throws IllegalArgumentException if a limit is not positive
+     * @throws IllegalArgumentException if a limit is not positive or the nesting limit is above
+     *         {@link #MAX_NEST_LIMIT}
      */
     public RegexLimits {
         requirePositive("maxPatternBytes", maxPatternBytes);
@@ -52,6 +60,9 @@ public record RegexLimits(int maxPatternBytes, int nestLimit, long sizeLimit, lo
         requirePositive("sizeLimit", sizeLimit);
         requirePositive("dfaSizeLimit", dfaSizeLimit);
         requirePositive("maxTextBytes", maxTextBytes);
+        if (nestLimit > MAX_NEST_LIMIT) {
+            throw new IllegalArgumentException(ERROR_NEST_LIMIT_TOO_LARGE.formatted(nestLimit, MAX_NEST_LIMIT));
+        }
     }
 
     private static void requirePositive(String name, long value) {

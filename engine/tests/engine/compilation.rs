@@ -89,3 +89,36 @@ fn when_a_pattern_is_rejected_then_the_message_is_a_sentence_with_the_limit() {
         "The pattern is longer than 4096 UTF-8 bytes."
     );
 }
+
+#[test]
+fn when_the_nest_limit_is_above_the_largest_then_the_largest_applies() {
+    let limits = Limits {
+        nest_limit: u32::MAX,
+        max_pattern_bytes: 1 << 20,
+        size_limit: 1 << 30,
+        ..Limits::DEFAULT
+    };
+    let nested = |depth: u32| {
+        let depth = depth as usize;
+        utf16(&format!("{}a{}", "(".repeat(depth), ")".repeat(depth)))
+    };
+    let kinds: Vec<Option<ErrorKind>> = [Anchoring::Anywhere, Anchoring::WholeText]
+        .into_iter()
+        .flat_map(|anchoring| {
+            [Limits::MAX_NEST_LIMIT, Limits::MAX_NEST_LIMIT + 1].map(|depth| {
+                CompiledRegex::compile_utf16(&nested(depth), &limits, anchoring)
+                    .err()
+                    .map(|error| error.kind)
+            })
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            None,
+            Some(ErrorKind::NestingTooDeep),
+            None,
+            Some(ErrorKind::NestingTooDeep)
+        ]
+    );
+}

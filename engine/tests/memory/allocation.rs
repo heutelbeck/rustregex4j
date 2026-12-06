@@ -1,23 +1,24 @@
-//! A global allocator for this test program that keeps a balance of heap bytes per thread.
-//! Each test runs on its own thread, so a test sees only its own allocations.
+//! A global allocator for this test program that keeps a balance of the heap bytes of the
+//! whole process. The engine allocates on threads of its own, so a balance per thread would
+//! miss them. The tests hold [`exclusive`] while they measure, so no other test allocates
+//! meanwhile.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-thread_local! {
-    static BALANCE: Cell<isize> = const { Cell::new(0) };
-    static LARGEST_REQUEST: Cell<usize> = const { Cell::new(0) };
-}
+static BALANCE: AtomicIsize = AtomicIsize::new(0);
+static LARGEST_REQUEST: AtomicUsize = AtomicUsize::new(0);
+static MEASUREMENT: Mutex<()> = Mutex::new(());
 
 struct CountingAllocator;
 
 fn record(change: isize) {
-    // `try_with` fails while a thread shuts down; those allocations belong to no test.
-    let _ = BALANCE.try_with(|balance| balance.set(balance.get() + change));
+    BALANCE.fetch_add(change, Ordering::SeqCst);
 }
 
 fn record_request(size: usize) {
-    let _ = LARGEST_REQUEST.try_with(|largest| largest.set(largest.get().max(size)));
+    LARGEST_REQUEST.fetch_max(size, Ordering::SeqCst);
 }
 
 // SAFETY: every call is delegated unchanged to the system allocator.
@@ -53,14 +54,19 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// Returns the heap bytes the current thread allocated and has not freed.
+/// Lets one test at a time measure the heap of the process.
+pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
+    MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns the heap bytes the process allocated and has not freed.
 pub(crate) fn balance() -> isize {
-    BALANCE.with(Cell::get)
+    BALANCE.load(Ordering::SeqCst)
 }
 
 /// Runs an operation and returns its largest heap allocation or reallocation request.
 pub(crate) fn largest_request<T>(operation: impl FnOnce() -> T) -> (T, usize) {
-    LARGEST_REQUEST.with(|largest| largest.set(0));
+    LARGEST_REQUEST.store(0, Ordering::SeqCst);
     let result = operation();
-    (result, LARGEST_REQUEST.with(Cell::get))
+    (result, LARGEST_REQUEST.load(Ordering::SeqCst))
 }

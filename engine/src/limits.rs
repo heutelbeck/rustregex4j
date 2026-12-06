@@ -8,7 +8,8 @@
 pub struct Limits {
     /// Maximum pattern length in UTF-8 bytes.
     pub max_pattern_bytes: usize,
-    /// Maximum nesting depth of groups, classes and repetitions.
+    /// Maximum nesting depth of groups, classes and repetitions, at most
+    /// [`Limits::MAX_NEST_LIMIT`].
     pub nest_limit: u32,
     /// Maximum heap size of the compiled pattern in bytes (`size_limit` of the engine).
     pub size_limit: usize,
@@ -20,6 +21,19 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// The largest nesting limit. Compiling recurses along the nesting of a pattern, and the
+    /// engine compiles on a stack sized for this depth, so no admitted pattern can overflow it.
+    /// A larger [`Limits::nest_limit`] acts as this one.
+    pub const MAX_NEST_LIMIT: u32 = 1000;
+
+    /// Returns these limits with the nesting limit at most [`Limits::MAX_NEST_LIMIT`].
+    pub(crate) fn bounded(&self) -> Limits {
+        Limits {
+            nest_limit: self.nest_limit.min(Limits::MAX_NEST_LIMIT),
+            ..*self
+        }
+    }
+
     /// The default limits.
     pub const DEFAULT: Limits = Limits {
         max_pattern_bytes: 4096,

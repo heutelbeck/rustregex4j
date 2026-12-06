@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DisplayName;
@@ -20,6 +23,8 @@ import lombok.val;
 
 @DisplayName("Compiling patterns")
 class CompilationTests {
+
+    private static final long SMALL_STACK_BYTES = 128L * 1024;
 
     @Nested
     @DisplayName("Valid patterns")
@@ -90,6 +95,31 @@ class CompilationTests {
     @Nested
     @DisplayName("Custom limits")
     class CustomLimits {
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "anywhere", "whole text", "set" })
+        @DisplayName("compile, search and release a pattern nested to the largest limit on a caller thread with a small stack")
+        void whenCallerStackIsSmallThenPatternNestedToTheLargestLimitWorks(String anchoring) throws Exception {
+            val depth  = RegexLimits.MAX_NEST_LIMIT;
+            val nested = "(".repeat(depth) + 'a' + ")".repeat(depth);
+            val limits = RegexLimits.DEFAULT.withNestLimit(depth);
+            val work   = new FutureTask<Object>(() -> switch (anchoring) {
+                           case "anywhere"   -> ((Regex) Regex.compile(nested, limits)).captures("xa");
+                           case "whole text" -> ((Regex) Regex.compileWholeText(nested, limits)).isMatch("a");
+                           default           -> ((RegexSet) RegexSet.compile(List.of(nested), limits)).matches("a");
+                           });
+            new Thread(null, work, "small-stack", SMALL_STACK_BYTES).start();
+            assertThat(work.get(30, TimeUnit.SECONDS)).isNotNull().isNotInstanceOf(RegexError.class);
+        }
+
+        @Test
+        @DisplayName("refuse a nesting limit above the largest one and admit the largest one")
+        void whenNestLimitIsAboveTheLargestThenItIsRefused() {
+            val largest = RegexLimits.MAX_NEST_LIMIT;
+            assertThatIllegalArgumentException().isThrownBy(() -> RegexLimits.DEFAULT.withNestLimit(largest + 1))
+                    .withMessage(RegexLimits.ERROR_NEST_LIMIT_TOO_LARGE.formatted(largest + 1, largest));
+            assertThat(RegexLimits.DEFAULT.withNestLimit(largest).nestLimit()).isEqualTo(largest);
+        }
 
         @Test
         @DisplayName("admit patterns the defaults reject")
